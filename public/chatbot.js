@@ -46,7 +46,8 @@
         // Backend URL Logic
         const getBackendUrl = () => {
             if (window.$chatbot_widget?.apiUrl) return window.$chatbot_widget.apiUrl;
-            if (window.location.hostname === 'localhost') return "http://localhost:3000";
+            const host = window.location.hostname;
+            if (host === 'localhost' || host === '127.0.0.1') return "http://127.0.0.1:4002";
             return "https://dashboard.converzex.com";
         };
         const API_URL = getBackendUrl();
