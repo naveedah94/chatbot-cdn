@@ -570,14 +570,60 @@
              }
         }
 
+        let pendingMessages = [];
+        let reconnectTimer = null;
+        let intentionalClose = false;
+
+        function flushPendingMessages() {
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            while (pendingMessages.length > 0) {
+                const msg = pendingMessages.shift();
+                try {
+                    socket.send(JSON.stringify({ type: "chat", message: msg }));
+                } catch (err) {
+                    pendingMessages.unshift(msg);
+                    console.warn("Failed to flush pending message:", err);
+                    break;
+                }
+            }
+        }
+
+        function sendChatMessage(msg) {
+            chatId = generateChatId();
+
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify({ type: "chat", message: msg }));
+                return;
+            }
+
+            // Socket not ready — queue and reconnect, never send on a closed socket
+            pendingMessages.push(msg);
+            if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+                connectSocket();
+            }
+        }
+
         // Socket Connection
         function connectSocket() {
             if (!SECRET_KEY) return;
-            // Close existing if open
-            if (socket && socket.readyState === WebSocket.OPEN) socket.close();
 
-            const url = `${SOCKET_URL}?token=${SECRET_KEY}&domain=${DOMAIN}&chatId=${chatId}&type=chat`;
+            // Already open or connecting — don't create a duplicate
+            if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
+
+            if (reconnectTimer) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
+
+            intentionalClose = false;
+            const url = `${SOCKET_URL}?token=${SECRET_KEY}&domain=${encodeURIComponent(DOMAIN)}&chatId=${chatId}&type=chat`;
             socket = new WebSocket(url);
+
+            socket.onopen = () => {
+                flushPendingMessages();
+            };
 
             socket.onmessage = (event) => {
                 try {
@@ -588,6 +634,12 @@
                         hideTyping();
                         appendMessage("system", "⚠️ Subscription limit reached.");
                         document.getElementById("user-message").disabled = true;
+                        return;
+                    }
+
+                    if (data.type === "error") {
+                        hideTyping();
+                        appendMessage("system", data.message || "Something went wrong. Please try again.");
                         return;
                     }
 
@@ -615,6 +667,7 @@
 
                             sessionStorage.clear();
                             chatId = generateChatId();
+                            pendingMessages = [];
 
                             const input = document.getElementById("user-message");
                             if (input) input.disabled = false;
@@ -623,6 +676,7 @@
                             // socket, then reconnect with the new chatId. The server sends
                             // a fresh greeting because the new chatId has no history.
                             if (socket) {
+                                intentionalClose = true;
                                 socket.onclose = null;
                                 try { socket.close(); } catch (e) { /* noop */ }
                             }
@@ -633,8 +687,15 @@
                 } catch (err) { console.warn(err); }
             };
 
+            socket.onerror = () => {
+                // onclose will handle reconnect; keep typing from hanging forever
+            };
+
             socket.onclose = (e) => {
-                if (e.code !== 4003) setTimeout(connectSocket, 3000);
+                if (intentionalClose) return;
+                if (e.code === 4003) return;
+                if (reconnectTimer) clearTimeout(reconnectTimer);
+                reconnectTimer = setTimeout(connectSocket, 3000);
             };
         }
 
@@ -703,14 +764,7 @@
             input.style.height = "44px";
             input.style.overflowY = "hidden";
             showTyping();
-
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                chatId = generateChatId(); // Refresh session activity
-                socket.send(JSON.stringify({ type: "chat", message: msg }));
-            } else {
-                // Offline fallback logic could go here
-                try { socket.send(msg); } catch(e) {}
-            }
+            sendChatMessage(msg);
         }
 
         function fetchChatHistory() {
